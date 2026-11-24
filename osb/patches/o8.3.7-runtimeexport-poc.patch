@@ -1,0 +1,18 @@
+diff --git a/src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs b/src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs
+index 93d0cc5c2..be9ea44b7 100644
+--- a/src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs
++++ b/src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs
+@@ -414,5 +414,13 @@ internal static unsafe IntPtr RhGetRuntimeHelperForType(MethodTable* pEEType, Ru
+                     return IntPtr.Zero;
+             }
+         }
++
++        // OSB O8.3.7 PoC RuntimeExport. Isolated OSB-specific addition.
++        // Minimal deterministic helper: no allocation, GC, threading, TLS, or exceptions.
++        [RuntimeExport("OsbPocHelper")]
++        public static int OsbPocHelper(int x)
++        {
++            return x + 1;
++        }
+     }
+ }

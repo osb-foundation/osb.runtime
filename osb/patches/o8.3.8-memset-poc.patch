@@ -1,0 +1,26 @@
+diff --git a/src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs b/src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs
+index 93d0cc5c27d..9beaa0ac8f0 100644
+--- a/src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs
++++ b/src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs
+@@ -414,5 +414,21 @@ internal static unsafe IntPtr RhGetRuntimeHelperForType(MethodTable* pEEType, Ru
+                     return IntPtr.Zero;
+             }
+         }
++
++        // OSB O8.3.8 Phase 5 RuntimeExport: memset.
++        // Provides the libc memset primitive (void* memset(void* s, int c, size_t n))
++        // as a C# RuntimeExport so the symbol is defined by CoreLib rather than the host PAL/libc.
++        // No allocation, GC, threading, TLS, or exception handling.
++        [RuntimeExport("memset")]
++        public static unsafe void* OSBMemset(void* s, int c, ulong n)
++        {
++            byte* p = (byte*)s;
++            byte b = (byte)c;
++            for (ulong i = 0; i < n; i++)
++            {
++                p[i] = b;
++            }
++            return s;
++        }
+     }
+ }
