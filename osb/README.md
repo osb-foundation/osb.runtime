@@ -54,7 +54,10 @@ osb.runtime/
     ├── upstream.md                            # remote policy, sync workflow, patch policy
     ├── patches/
     │   ├── o8.3.7-runtimeexport-poc.patch     # O8.3.7 OsbPocHelper proof
-    │   └── o8.3.8-memset-poc.patch            # O8.3.8 memset proof
+    │   ├── o8.3.8-memset-poc.patch            # O8.3.8 memset proof
+    │   └── card24/                            # Card 24 Route C ILC patchset + README
+    │       ├── 0001-newarr-oom-check.patch
+    │       └── README.md
     └── investigations/
         ├── O8.3.7/                            # O8.3.7 provenance & validation
         └── O8.3.8/                            # O8.3.8 provenance & validation

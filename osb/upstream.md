@@ -96,6 +96,26 @@ Never force-push and never rewrite upstream history.
 |------------------------------------|-----------|------------------------|-----------------------------------------------|
 | `patches/o8.3.7-runtimeexport-poc.patch` | O8.3.7    | `OsbPocHelper` (`int -> int`) | `src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs` |
 | `patches/o8.3.8-memset-poc.patch`  | O8.3.8    | `memset` (`OSBMemset`) | `src/coreclr/nativeaot/Runtime.Base/src/System/Runtime/RuntimeExports.cs` |
+| `patches/card24/0001-newarr-oom-check.patch` | Card 24 Route C Phase 1 | heap `newarr` null check + non-allocating OOM return + CFG fix | `src/coreclr/jit/objectalloc.cpp` |
+
+The Card 24 patch is a JIT/source patchset, not a `RuntimeExports` append. It
+is documented, built and tested in isolation; see
+`patches/card24/README.md` for the baseline, apply/build procedure, compile/CFG
+matrix, limitations and upstream maintenance/porting procedure. It is not
+merged into `develop`, not committed by this phase, and not integrated into a
+release.
+
+## Card 24 maintenance policy (summary)
+
+- Pinned baseline: `v10.0.11` / `79d0c463f1b55624c874a11585f7e47731e8d675`.
+- Every patch records its baseline, purpose, validation and source diff.
+- Review every relevant upstream release/servicing update and at least every
+  three months; record the date, upstream version, patch status, regression
+  results and decision.
+- Port in a dedicated branch/worktree; never rewrite upstream history or
+  silently change the pinned baseline.
+- Prefer upstreaming generic fixes; retain only OSB-specific changes.
+- No automated updater may change the compiler baseline.
 
 The two patches are independent proofs against the pristine baseline and are
 intentionally **not** merged. Each appends at the end of the `RuntimeExports`

@@ -1,0 +1,188 @@
+--- a/src/coreclr/jit/objectalloc.cpp
++++ b/src/coreclr/jit/objectalloc.cpp
+@@ -18,6 +18,23 @@
+ #include "gentree.h"
+ #include "jitstd/algorithm.h"
+ 
++namespace
++{
++struct AllocationCheck
++{
++    AllocationCheck(BasicBlock* block, Statement* stmt, unsigned lclNum)
++        : m_block(block)
++        , m_stmt(stmt)
++        , m_lclNum(lclNum)
++    {
++    }
++
++    BasicBlock* m_block;
++    Statement*  m_stmt;
++    unsigned    m_lclNum;
++};
++} // namespace
++
+ //------------------------------------------------------------------------
+ // ObjectAllocator: construct the object allocator object
+ //
+@@ -241,6 +258,12 @@
+         RewriteUses();
+     }
+ 
++    // Heap newarr is a GT_CALL (not a GT_ALLOCOBJ), so the object allocator does
++    // not morph it. Insert a NULL check after the importer's temp store in a
++    // separate pass. The POC runs with object stack allocation disabled; the
++    // pass skips newarr sites that were stack allocated.
++    MorphNewArrChecks();
++
+     // This phase always changes the IR. It may also modify the flow graph.
+     //
+     comp->fgInvalidateDfsTree();
+@@ -1344,6 +1367,137 @@
+ }
+ 
+ //------------------------------------------------------------------------
++// MorphNewArrChecks: Insert NULL checks after heap newarr helper calls.
++//
++// The importer represents a newarr in optimized code as a temp store:
++//
++//   STORE_LCL_VAR temp, CALL newarr ...
++//   ... use temp ...
++//
++// The ObjectAllocator does not morph the helper call (it is not a GT_ALLOCOBJ),
++// so a separate pass inserts the check after the store. The pass skips frozen
++// allocators and R2R helpers, which are outside this JIT POC.
++//------------------------------------------------------------------------
++void ObjectAllocator::MorphNewArrChecks()
++{
++    if (m_isR2R || (comp->optMethodFlags & OMF_HAS_NEWARRAY) == 0)
++    {
++        return;
++    }
++
++    jitstd::vector<AllocationCheck> checks(comp->getAllocator(CMK_ObjectAllocator));
++
++    for (BasicBlock* const block : comp->Blocks())
++    {
++        for (Statement* const stmt : block->Statements())
++        {
++            GenTree* const root = stmt->GetRootNode();
++            if (!root->OperIs(GT_STORE_LCL_VAR) || !root->TypeIs(TYP_REF))
++            {
++                continue;
++            }
++
++            GenTree* const data = root->AsLclVar()->Data();
++            if (data == nullptr || !data->OperIs(GT_CALL))
++            {
++                continue;
++            }
++
++            GenTreeCall* const call = data->AsCall();
++            if (!call->IsHelperCall())
++            {
++                continue;
++            }
++
++            const CorInfoHelpFunc help = call->GetHelperNum();
++            if (help != CORINFO_HELP_NEWARR_1_DIRECT &&
++                help != CORINFO_HELP_NEWARR_1_PTR &&
++                help != CORINFO_HELP_NEWARR_1_VC &&
++                help != CORINFO_HELP_NEWARR_1_ALIGN8)
++            {
++                continue;
++            }
++
++            checks.push_back(AllocationCheck(block, stmt, root->AsLclVar()->GetLclNum()));
++        }
++    }
++
++    // Reverse order for the same block-splitting reason as MorphAllocObjNodes.
++    for (int i = static_cast<int>(checks.size()) - 1; i >= 0; i--)
++    {
++        InsertAllocNullCheck(checks[i].m_block, checks[i].m_stmt, checks[i].m_lclNum);
++    }
++}
++
++//------------------------------------------------------------------------
++// InsertAllocNullCheck: Insert a NULL check after an allocation store.
++//
++// The store is the last statement in its block before the split; the check block
++// sits between the store and the original following code. The check tests the
++// local holding the allocation result. The cold failure block records a fixed
++// test-only signal and returns from the method without accessing the object,
++// allocating, throwing, or calling RhpThrowEx/ExecutionContext.Throw.
++//
++// Returns false if the method return type is not reference/void (out of POC scope).
++//------------------------------------------------------------------------
++bool ObjectAllocator::InsertAllocNullCheck(BasicBlock* block, Statement* storeStmt, unsigned lclNum)
++{
++    assert(block != nullptr);
++    assert(storeStmt != nullptr);
++    assert(storeStmt->GetRootNode()->OperIs(GT_STORE_LCL_VAR));
++
++    if (comp->info.compRetType != TYP_REF)
++    {
++        // Void-returning methods (including constructors) are intentionally
++        // out of scope: an early return from them could expose a partially
++        // initialized object. Reference-returning methods are covered because
++        // the failure block returns NULL, which the caller must treat as OOM.
++        JITDUMP("Skipping allocation NULL check: method does not return a reference (ret=%d)\n", comp->info.compRetType);
++        return false;
++    }
++
++    const DebugInfo debugInfo = storeStmt->GetDebugInfo();
++
++    // Split after the allocation store. The remainder holds the original
++    // following code, including the first use of the allocation.
++    BasicBlock* next = comp->fgSplitBlockAfterStatement(block, storeStmt);
++
++    // Split the edge from the allocation block to the remainder, creating the
++    // check block. The check block is the new block; the remainder is next.
++    BasicBlock* checkBlock = comp->fgSplitEdge(block, next);
++
++    // if (local == NULL) goto failure;
++    GenTree* const lcl   = comp->gtNewLclVarNode(lclNum, TYP_REF);
++    GenTree* const cmp   = comp->gtNewOperNode(GT_EQ, TYP_INT, lcl, comp->gtNewNull());
++    cmp->gtFlags |= GTF_RELOP_JMP_USED;
++    GenTree* const jtrue = comp->gtNewOperNode(GT_JTRUE, TYP_VOID, cmp);
++    jtrue->gtFlags |= GTF_RELOP_JMP_USED;
++    comp->fgInsertStmtAtEnd(checkBlock, comp->fgNewStmtFromTree(jtrue, debugInfo));
++
++    // Cold, non-allocating failure block. The allocation helper returned NULL
++    // on exhaustion; the failure block returns that NULL (or returns early for
++    // a void method) without accessing the object, allocating, throwing, or
++    // calling RhpThrowEx/ExecutionContext.Throw. The OSLANG caller treats the
++    // NULL as the OSB OOM signal and propagates it to the execution context.
++    BasicBlock* const failureBlock = comp->fgNewBBinRegion(BBJ_ALWAYS, checkBlock, true /* runRarely */);
++    failureBlock->SetFlagsRaw(failureBlock->GetFlagsRaw() | BBF_COLD);
++
++    GenTree* const ret = comp->gtNewOperNode(GT_RETURN, TYP_REF, comp->gtNewNull());
++    comp->fgInsertStmtAtEnd(failureBlock, comp->fgNewStmtFromTree(ret, debugInfo));
++
++    // The block now ends in GT_RETURN. Convert it to BBJ_RETURN and clear any
++    // target edge; SetKind() alone would leave a stale target and is not sufficient.
++    failureBlock->SetKindAndTargetEdge(BBJ_RETURN);
++
++    // true -> failure, false -> remainder (the existing fallthrough edge).
++    FlowEdge* const trueEdge  = comp->fgAddRefPred(failureBlock, checkBlock);
++    FlowEdge* const falseEdge = checkBlock->GetTargetEdge();
++    checkBlock->SetCond(trueEdge, falseEdge);
++
++    return true;
++}
++
++//------------------------------------------------------------------------
+ // MorphAllocObjNodeHelper: See if we can stack allocate a GT_ALLOCOBJ or GT_NEWARR
+ //
+ // Arguments:
+--- a/src/coreclr/jit/objectalloc.h
++++ b/src/coreclr/jit/objectalloc.h
+@@ -246,6 +246,8 @@
+     bool         MorphAllocObjNodeHelper(AllocationCandidate& candidate);
+     bool         MorphAllocObjNodeHelperArr(AllocationCandidate& candidate);
+     bool         MorphAllocObjNodeHelperObj(AllocationCandidate& candidate);
++    void         MorphNewArrChecks();
++    bool         InsertAllocNullCheck(BasicBlock* block, Statement* storeStmt, unsigned lclNum);
+     void         RewriteUses();
+     GenTree*     MorphAllocObjNodeIntoHelperCall(GenTreeAllocObj* allocObj);
+     unsigned int MorphAllocObjNodeIntoStackAlloc(GenTreeAllocObj* allocObj,
